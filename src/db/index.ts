@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import * as schema from "./schema";
 import path from "path";
 import fs from "fs";
+import os from "os";
 
 export const initSchemaSql = `
 CREATE TABLE IF NOT EXISTS users (
@@ -78,6 +79,7 @@ export type AuraDatabase = PgliteDatabase<typeof schema> | NodePgDatabase<typeof
 
 const globalForDb = globalThis as typeof globalThis & {
   __auraDb?: AuraDatabase;
+  __auraPgPool?: Pool;
   __auraPgLiteClient?: PGlite;
   __auraInitPromise?: Promise<any>;
 };
@@ -102,11 +104,17 @@ function createDbInstance(): AuraDatabase {
 
   if (isLocalOrMissing) {
     if (!globalForDb.__auraPgLiteClient) {
-      const dataDir = path.join(process.cwd(), ".data");
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
+      const isServerless = Boolean(process.env.VERCEL) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+      const dbPath = isServerless
+        ? path.join(os.tmpdir(), "aura-pglite")
+        : path.join(process.cwd(), ".data", "pglite");
+
+      if (!isServerless) {
+        const dataDir = path.join(process.cwd(), ".data");
+        if (!fs.existsSync(dataDir)) {
+          fs.mkdirSync(dataDir, { recursive: true });
+        }
       }
-      const dbPath = path.join(dataDir, "pglite");
       globalForDb.__auraPgLiteClient = new PGlite(dbPath);
     }
     const client = globalForDb.__auraPgLiteClient;
@@ -117,8 +125,15 @@ function createDbInstance(): AuraDatabase {
     }
     return drizzlePglite(client, { schema });
   } else {
-    const pool = new Pool({ connectionString: dbUrl });
-    return drizzlePg(pool, { schema });
+    if (!globalForDb.__auraPgPool) {
+      const isSslNeeded = !dbUrl.includes("localhost") && !dbUrl.includes("127.0.0.1");
+      globalForDb.__auraPgPool = new Pool({
+        connectionString: dbUrl,
+        ssl: isSslNeeded ? { rejectUnauthorized: false } : false,
+        max: 10,
+      });
+    }
+    return drizzlePg(globalForDb.__auraPgPool, { schema });
   }
 }
 
